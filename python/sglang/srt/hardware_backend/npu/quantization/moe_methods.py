@@ -5,7 +5,7 @@ import torch
 from torch.nn.parameter import Parameter
 
 from sglang.srt.environ import envs
-from sglang.srt.hardware_backend.npu.utils import npu_format_cast
+from sglang.srt.hardware_backend.npu.utils import is_npu_arch35, npu_format_cast
 from sglang.srt.layers.quantization.base_config import FusedMoEMethodBase
 
 if TYPE_CHECKING:
@@ -834,7 +834,10 @@ class NPUW4A8Int8MoEMethod(_NPUMoEMethodBase):
             # fused_op owns the per-expert list; the grouped-matmul copy is dead.
             release_mega_moe_stacked_weight(layer, weight_prefix)
         else:
-            weight.data = npu_format_cast(weight.data)
+            # A5 S8S4 accepts packed ND weights. Casting packed INT8 bytes
+            # to NZ first creates an INT8 storage descriptor, not INT4 NZ.
+            if not is_npu_arch35() or self.activation_use_clip:
+                weight.data = npu_format_cast(weight.data)
             weight.data = self._pack_to_int32(weight.data)
 
         # Set dispatcher output dtype
@@ -875,6 +878,15 @@ class NPUW4A8Int8MoEMethod(_NPUMoEMethodBase):
             scale_np = scale.cpu().contiguous().numpy()
             scale_np.dtype = np.uint32
             scale_uint64_tensor = torch.from_numpy(scale_np.astype(np.int64)).npu()
+            if is_npu_arch35():
+                # A5 S8S4 requires [E, K/256, N] scales even for channel
+                # quantization. Repeating the channel scale preserves values.
+                k = weight.shape[-1]
+                if k % 256:
+                    raise ValueError("A5 W4A8 requires K divisible by 256")
+                scale_uint64_tensor = scale_uint64_tensor.expand(
+                    -1, k // 256, -1
+                ).contiguous()
             return scale_uint64_tensor
 
         # Per‑group: multiply channel and group scales, then pack into uint64
