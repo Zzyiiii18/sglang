@@ -894,7 +894,7 @@ class TestPlacementRouting(CustomTestCase):
                 )
             self.assertIsNone(engram_offload._MANAGER)
 
-    def test_a3_int8_host_placement_uses_mapped_pool(self):
+    def test_int8_host_placement_routes_a3_mapped_and_a5_staged(self):
         config = EngramConfig(
             placement=EngramPlacement.CPU, replication=EngramReplication.PER_NODE
         )
@@ -936,14 +936,12 @@ class TestPlacementRouting(CustomTestCase):
             self.assertEqual(embed.weight.device.type, "meta")
             self.assertEqual(embed.scale.device.type, "meta")
             self.assertIsNotNone(embed._offload_backend._mapped_bases)
-        # Keep the existing A5 INT8 host-placement rejection; its FP8 staged
-        # entry_gather path is covered separately by the equivalence tests.
+        # A5 stages INT8 codes through entry_gather and keeps scales on device.
         with (
             _OffloadHarness(joined_rank=1),
             _routing_patches(config, is_arch35=True),
-            self.assertRaisesRegex(ValueError, "device-local table shards"),
         ):
-            EngramEmbedding(
+            embed = EngramEmbedding(
                 _NUM_EMBEDDINGS,
                 _HEAD_DIM,
                 5,
@@ -951,6 +949,11 @@ class TestPlacementRouting(CustomTestCase):
                 layout=_LAYOUT,
                 storage=storage,
             )
+            self.assertEqual(embed.weight.dtype, torch.int8)
+            self.assertEqual(embed.weight.device.type, "meta")
+            self.assertEqual(embed.scale.device.type, "cpu")
+            self.assertIsNone(embed._offload_backend._mapped_bases)
+            self.assertFalse(embed._offload_backend._packed)
 
     def test_multinode_npu_replication_config_is_accepted(self):
         from sglang.srt.arg_groups import deepseek_v4_hook as hook

@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 class EngramPlacement:
     GPU = "gpu"
     CPU = "cpu"
-    ALL = (GPU, CPU)
+    SSD = "ssd"
+    ALL = (GPU, CPU, SSD)
 
 
 class EngramReplication:
@@ -76,6 +77,26 @@ class EngramPoolConfig:
 
 
 @dataclasses.dataclass(frozen=True)
+class EngramSsdConfig:
+    manifest: str
+    connection: str
+    model_revision: str
+
+    @classmethod
+    def from_dict(cls, raw):
+        keys = {"manifest", "connection", "model_revision"}
+        if (
+            not isinstance(raw, dict)
+            or set(raw) != keys
+            or any(not isinstance(v, str) or not v for v in raw.values())
+        ):
+            raise ValueError(
+                "SSD Engram needs nonempty manifest, connection and model_revision"
+            )
+        return cls(**raw)
+
+
+@dataclasses.dataclass(frozen=True)
 class EngramConfig:
     placement: str = _choice(EngramPlacement.GPU, EngramPlacement.ALL)
     replication: str = _choice(EngramReplication.NONE, EngramReplication.ALL)
@@ -85,10 +106,12 @@ class EngramConfig:
     group_size: int = 0
     group_store: str = ""
     pool: Optional[EngramPoolConfig] = None
+    ssd: Optional[EngramSsdConfig] = None
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "EngramConfig":
         raw = dict(raw)
+        ssd = EngramSsdConfig.from_dict(raw.pop("ssd")) if "ssd" in raw else None
         pool = EngramPoolConfig.from_dict(raw.pop("pool")) if "pool" in raw else None
         if raw.get("lookup") == EngramLookup.COLLECTIVE:
             raw = {**raw, "lookup": EngramLookup.AUTO}
@@ -105,7 +128,21 @@ class EngramConfig:
             raise ValueError(
                 f"--engram-config: invalid {', '.join(invalid)}; choices: {choices}"
             )
-        config = cls(**raw, pool=pool)
+        config = cls(**raw, pool=pool, ssd=ssd)
+        if config.placement == EngramPlacement.SSD:
+            if (
+                ssd is None
+                or pool is not None
+                or config.replication != EngramReplication.NONE
+                or config.lookup != EngramLookup.AUTO
+                or config.group_size
+                or config.group_store
+            ):
+                raise ValueError(
+                    "SSD Engram requires ssd config, replication none, lookup auto and no DRAM pool"
+                )
+        elif ssd is not None:
+            raise ValueError("ssd settings require placement ssd")
         if pool is not None:
             if config.placement != EngramPlacement.CPU:
                 raise ValueError("--engram-config: pool requires NPU host offload")

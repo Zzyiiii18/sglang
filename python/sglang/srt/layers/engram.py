@@ -1271,7 +1271,7 @@ def resolve_engram_config(columns: int) -> EngramConfig:
     per process, at model construction, when the parallel layout and the GPUs are
     known; the result is recorded in the config so later layers read it."""
     config = get_exec().offload.engram_config or EngramConfig()
-    if config.lookup != EngramLookup.AUTO:
+    if config.placement == EngramPlacement.SSD or config.lookup != EngramLookup.AUTO:
         return config
     parallel = get_parallel()
     tp = parallel.tp_size
@@ -1422,7 +1422,7 @@ class EngramEmbedding(nn.Module):
         # stages (enable_scheduler_staging asserts a host_table).
         self.staged_by_scheduler = False
         config = resolve_engram_config(len(column_bounds) - 1)
-        npu_offload = config.placement == EngramPlacement.CPU and is_npu()
+        npu_offload = config.placement in (EngramPlacement.CPU, EngramPlacement.SSD) and is_npu()
         int8_storage = storage is not None
         if int8_storage:
             if mxfp4:
@@ -1442,11 +1442,14 @@ class EngramEmbedding(nn.Module):
             if any(storage.get(k) != v for k, v in expected.items()):
                 raise ValueError(f"Unsupported Engram embedding storage: {storage}")
             if npu_offload:
-                from sglang.srt.hardware_backend.npu.utils import is_npu_arch22
+                from sglang.srt.hardware_backend.npu.utils import (
+                    is_npu_arch22,
+                    is_npu_arch35,
+                )
 
             if (
                 config.placement == EngramPlacement.CPU
-                and not (npu_offload and is_npu_arch22())
+                and not (npu_offload and (is_npu_arch22() or is_npu_arch35()))
             ) or config.lookup == EngramLookup.PEER_READ:
                 raise ValueError("INT8 Engram requires device-local table shards")
         if npu_offload:
@@ -1523,6 +1526,12 @@ class EngramEmbedding(nn.Module):
             "the NPU engram host offload needs the layer's EngramLayout; "
             "Engram must pass layout= to EngramEmbedding"
         )
+        if config.placement == EngramPlacement.SSD:
+            from sglang.srt.hardware_backend.npu.modules.engram_ssd import NpuEngramSsdBackend
+
+            self._offload_backend = NpuEngramSsdBackend(layout, dim, layer_id, storage)
+            self._offload_backend.install_params(self)
+            return
         from sglang.srt.hardware_backend.npu.modules.engram_offload import (
             NpuEngramOffloadBackend,
         )

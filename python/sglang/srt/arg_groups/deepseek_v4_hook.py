@@ -80,6 +80,9 @@ def _resolve_engram_config(server_args: ServerArgs) -> None:
             raise ValueError("--engram-config applies to DeepSeek-V4.1 only.")
         return
     config = EngramConfig() if raw is None else EngramConfig.from_dict(raw)
+    if config.placement == EngramPlacement.SSD:
+        if not is_npu() or any(getattr(cfg, k) != 1 for k in ("dp_size", "pp_size", "nnodes")):
+            raise ValueError("SSD Engram requires an NPU and DP=PP=nnodes=1")
     if config.pool is not None and not is_npu():
         raise ValueError("--engram-config: pool requires an NPU server")
     if config.placement == EngramPlacement.CPU and is_npu():

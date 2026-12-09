@@ -46,6 +46,10 @@ offload. A3 uses mapped codes/scales with fused lookup and dequantization. A5 us
 URMA for a cross-node pool. The URMA path also requires MemFabric's `Executor.AICPU`
 and `Offload.register_memory()` support, with matching device kernels.
 
+Both A3 and A5 host pools support FP8 E4M3FN and ModelSlim INT8 codes. On A5,
+INT8 codes remain in host DRAM and `entry_gather` stages them without converting
+to FP8; E8M0 scales stay on the device and dequantization produces BF16 rows.
+
 For one serving instance per node, keep a complete table on each node with:
 
 ```bash
@@ -204,3 +208,45 @@ started with one of them set stops and names the replacement.
 | plus `SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT=per_rank` | `{"placement": "cpu"}` |
 | plus `SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT=shared` | `{"placement": "cpu", "replication": "per_node"}` |
 | `SGLANG_OPT_DSV41_ENGRAM_PEER_SHARDS=1` | `{"lookup": "peer_read"}` |
+
+
+## Experimental Ascend SSD tables
+
+On Ascend A5 with CANN 9.2, `placement: "ssd"` selects the experimental MemFabric/MFlashKV
+backend. This version supports multiple local TP workers with ordinary `dp_size`, `pp_size`,
+and `nnodes` equal to one; attention DP may equal TP. Each worker owns a separate target
+queue, endpoint, NPU and session, and shares that session across layers in stream order.
+It supports FP8 E4M3FN or INT8 codes. It does not
+support concurrent streams sharing a link, MXFP4 tables, or online weight updates.
+
+```json
+{"placement":"ssd","ssd":{"manifest":"/path/to/model-manifest.json","connection":"/path/to/connection.json","model_revision":"exact-model-revision"}}
+```
+
+Use `replication: "none"` and `lookup: "auto"`; do not supply a DRAM `pool`. The manifest must
+contain the complete layer set, row counts, byte widths, types and SSD byte offsets. Prepare
+and verify the model data offline before starting the service. Runtime validation checks the
+revision label, shape, dtype and bounds; it does not scan the entire SSD to verify model content.
+The existing checkpoint loader still handles metadata and loads E8M0 scales into HBM.
+
+MemFabric owns and registers the HBM page workspace through ACL/HCOMM. This path has no
+ACLSHMEM library, symmetric heap or peer-worker dependency. MFlashKV reads through target
+DRAM and UDMA into that workspace. Captured graphs retain stable buffers; large lookups are
+split into fixed-capacity chunks. Eager execution and NPU graph replay check asynchronous
+errors before returning results. The current status check synchronizes the device.
+
+Use the matching `memfabric_hybrid.ssd_offload` module and `libmf_ssd_session.so` build; the
+existing installed package alone does not include this experimental interface. Its detailed
+connection schema, build instructions and fixture test are in the MemFabric checkout's
+`docs/zh/ssd_engram_integration.md`. Component tests cover actual NPU graph capture/replay
+and dequantization with existing disk bytes. Eight concurrent workers passed the component
+suite on Ascend A5; real checkpoint rows and scales also passed a separate graph test.
+A subsequent single-node TP8 serving smoke test completed chat requests with NPU decode
+graph replay. These short tests do not establish sustained serving throughput or baseline
+logit equivalence.
+
+For multiple workers, the connection JSON uses `format: "engram_ssd_connections_v1"` and a
+`workers` array with one entry per `tp_rank`. Each entry supplies a unique `endpoint` and
+`physical_device`, plus `device`, `npu_eid`, and `cpu_device`. Keep `library`, `capacity`, and
+`data_bytes` at the top level. The target may need per-QID CPU HCA/EID routing depending
+on the server topology. Export new endpoints after each target restart.

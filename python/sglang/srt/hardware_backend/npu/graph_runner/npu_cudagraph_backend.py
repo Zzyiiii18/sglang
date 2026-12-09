@@ -552,6 +552,8 @@ class NPUCudaGraphBackend(BaseGraphBackend):
                     attr_type=[],
                 )
         self._graphs[shape_key].replay()
+        from sglang.srt.hardware_backend.npu.modules.engram_ssd import check_ssd_errors
+        check_ssd_errors()
         return self._outputs[shape_key]
 
     def _eagle_draft_extend_update_lengths(self, runner, forward_batch):
@@ -608,6 +610,8 @@ class NPUCudaGraphBackend(BaseGraphBackend):
         )
         graph.replay()
         update_future.result()
+        from sglang.srt.hardware_backend.npu.modules.engram_ssd import check_ssd_errors
+        check_ssd_errors()
 
         fence = self._device_module.Event()
         fence.record()
